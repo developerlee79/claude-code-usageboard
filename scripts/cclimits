@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Show every account's 5-hour and weekly usage. Polls first when the cache is older than 3 minutes.
+set -euo pipefail
+PY="${PYTHON_BIN:-$(command -v python3)}"
+SCRIPTS="$HOME/.claude/scripts"
+CACHE="$HOME/.claude/usage-windows.json"
+MAX_AGE_SEC=180
+
+needs_poll=1
+if [ -r "$CACHE" ]; then
+    age=$(( $(date +%s) - $(stat -f %m "$CACHE") ))
+    [ "$age" -le "$MAX_AGE_SEC" ] && needs_poll=0
+fi
+[ "${1:-}" = "--force" ] && needs_poll=1
+
+if [ "$needs_poll" -eq 1 ]; then
+    "$PY" "$SCRIPTS/cc-usage-poll.py" >/dev/null || echo "cclimits: poll failed, showing cached values" >&2
+fi
+
+exec "$PY" "$SCRIPTS/cc_usage_render.py"
