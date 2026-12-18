@@ -37,8 +37,9 @@ for name in "${SCRIPTS[@]}"; do
 done
 chmod +x "$SCRIPTS_DIR/cc-usage-poll.py" "$SCRIPTS_DIR/cclimits"
 
-pkill -x Usageboard 2>/dev/null || true
+echo "Compiling the app with swiftc, which takes up to a minute..."
 USAGEBOARD_APP="$APP" USAGEBOARD_BUNDLE_ID="$BUNDLE_ID" "$REPO_DIR/app/build.sh" >/dev/null
+pkill -x Usageboard 2>/dev/null || true
 
 if [ -n "${MIGRATE_FROM_BUNDLE_ID:-}" ] && defaults read "$MIGRATE_FROM_BUNDLE_ID" >/dev/null 2>&1; then
     defaults export "$MIGRATE_FROM_BUNDLE_ID" - | defaults import "$BUNDLE_ID" -
