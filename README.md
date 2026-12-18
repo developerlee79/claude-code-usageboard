@@ -4,6 +4,8 @@ A macOS menu-bar dashboard for people who run more than one Claude Code account 
 It shows each account's 5-hour and weekly usage as rings, warns you before a limit runs out,
 and can open the next 5-hour window early so it resets when you need it.
 
+<img src="docs/usageboard.png" width="340" alt="Usageboard dashboard with three accounts">
+
 This is an unofficial tool. It is not affiliated with or endorsed by Anthropic.
 
 ## Features
