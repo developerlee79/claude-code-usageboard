@@ -4,6 +4,8 @@ A macOS menu-bar dashboard for people who run more than one Claude Code account 
 It shows each account's 5-hour and weekly usage as rings, warns you before a limit runs out,
 and can open the next 5-hour window early so it resets when you need it.
 
+This is an unofficial tool. It is not affiliated with or endorsed by Anthropic.
+
 ## Features
 
 - **Rings in the menu bar** — one gauge per account: the outer ring is the 5-hour window, the inner ring the weekly limit, the dot in the middle is the account's color (green under 60%, orange from 60%, red from 80%).
@@ -118,3 +120,7 @@ Removes the app, the LaunchAgent and the installed scripts. Your data files and 
 ```
 
 The app is plain SwiftUI + AppKit compiled with `swiftc`; there is no Xcode project.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
