@@ -111,7 +111,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSPopoverDelegate
         let add = NSMenuItem(title: "Add account\u{2026}", action: #selector(addAccount), keyEquivalent: "")
         add.target = self
         menu.addItem(add)
-        let settings = NSMenuItem(title: "Settings\u{2026}", action: #selector(openSettings), keyEquivalent: "")
+        let settings = NSMenuItem(title: "Settings\u{2026}", action: #selector(showSettings), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
         menu.addItem(.separator())
@@ -127,7 +127,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSPopoverDelegate
         model.promptAddAccount()
     }
 
-    @objc private func openSettings() {
+    @objc private func showSettings() {
         SettingsWindow.shared.show(model: model)
     }
 }
