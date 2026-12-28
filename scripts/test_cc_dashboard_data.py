@@ -140,6 +140,27 @@ class CollectTests(unittest.TestCase):
         self.assertFalse(account["loggedIn"])
         self.assertNotIn("email", account)
 
+    def test_missing_login_needs_sign_in_even_when_keychain_item_exists(self) -> None:
+        now = dash.datetime(2026, 1, 15, 12, 0, tzinfo=dash.timezone.utc)
+        for error in ("no_credentials", "not_logged_in"):
+            for expires in (None, "2026-02-01T00:00:00Z"):
+                with self.subTest(error=error, expires=expires):
+                    state = dash.sign_in_state(True, {"error": error, "loginExpiresAt": expires}, now)
+                    self.assertEqual(state, {"signInNeeded": True, "signInReason": "signed_out"})
+
+    def test_temporary_failures_need_sign_in_only_once_the_login_expired(self) -> None:
+        now = dash.datetime(2026, 1, 15, 12, 0, tzinfo=dash.timezone.utc)
+        cases = [
+            ("keychain_timeout", "2026-02-01T00:00:00Z", (False, None)),
+            ("keychain_unreadable", "2026-02-01T00:00:00Z", (False, None)),
+            ("URLError", "2026-02-01T00:00:00Z", (False, None)),
+            ("keychain_timeout", "2026-01-15T11:51:12Z", (True, "expired")),
+        ]
+        for error, expires, expected in cases:
+            with self.subTest(error=error, expires=expires):
+                state = dash.sign_in_state(True, {"error": error, "loginExpiresAt": expires}, now)
+                self.assertEqual((state["signInNeeded"], state["signInReason"]), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

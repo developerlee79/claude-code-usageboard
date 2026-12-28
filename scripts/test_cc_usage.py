@@ -788,5 +788,120 @@ class MainWindowStartTests(unittest.TestCase):
         self.assertEqual(self.run_main([]), [])
         self.assertEqual(len(self.run_main(["--start-windows"])), 1)
 
+
+class KeychainCredentialsTests(unittest.TestCase):
+    def read(self, **run):
+        with unittest.mock.patch.object(poll.subprocess, "run", **run):
+            return poll.keychain_credentials("synthetic-service")
+
+    def completed(self, code, stdout=""):
+        return poll.subprocess.CompletedProcess(["security"], code, stdout=stdout, stderr="")
+
+    def test_returns_parsed_credentials_on_success(self):
+        payload = {"claudeAiOauth": {"accessToken": "synthetic-token"}}
+
+        self.assertEqual(self.read(return_value=self.completed(0, json.dumps(payload) + "\n")), payload)
+
+    def test_missing_item_or_unusable_output_means_no_credentials(self):
+        for code, stdout in [(44, ""), (0, ""), (0, "\n"), (0, "not json")]:
+            with self.subTest(code=code, stdout=stdout):
+                self.assertIsNone(self.read(return_value=self.completed(code, stdout)))
+
+    def test_other_exit_codes_raise_keychain_unreadable(self):
+        for code in (1, 36, 45, 51, 128, -9):
+            with self.subTest(code=code):
+                with self.assertRaises(poll.KeychainError) as caught:
+                    self.read(return_value=self.completed(code))
+                self.assertEqual(str(caught.exception), "keychain_unreadable")
+
+    def test_no_answer_in_time_raises_keychain_timeout(self):
+        with self.assertRaises(poll.KeychainError) as caught:
+            self.read(side_effect=poll.subprocess.TimeoutExpired(["security"], 1))
+
+        self.assertEqual(str(caught.exception), "keychain_timeout")
+
+
+class PollKeychainFailureTests(unittest.TestCase):
+    CODES = ("keychain_timeout", "keychain_unreadable")
+    PREVIOUS = {
+        "ok": True,
+        "windows": {"five_hour": {"utilization": 41.0, "resets_at": "2099-01-01T05:00:00+00:00"}},
+        "scoped": [{"key": "fable", "name": "Fable", "utilization": 52.0,
+                    "resets_at": "2099-01-03T22:00:00+00:00"}],
+        "loginExpiresAt": "2099-02-01T00:00:00Z",
+    }
+
+    def poll_accounts(self, outcomes, previous):
+        accounts = [{"label": label, "configDir": "/synthetic/" + label, "command": label, "managed": True}
+                    for label in outcomes]
+        by_service = {poll.keychain_service(a["configDir"]): outcomes[a["label"]] for a in accounts}
+
+        def credentials(service):
+            outcome = by_service[service]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with unittest.mock.patch.object(poll, "load_accounts", return_value=accounts), \
+                unittest.mock.patch.object(poll, "keychain_credentials", side_effect=credentials), \
+                unittest.mock.patch.object(poll, "fetch_usage",
+                                           return_value={"five_hour": {"utilization": 7.0}}):
+            return poll.poll(previous)["accounts"]
+
+    def test_keeps_previous_values_and_login_expiry_as_stale(self):
+        already_stale = {**self.PREVIOUS, "stale": True, "error": "URLError"}
+        for code in self.CODES:
+            for before in (self.PREVIOUS, already_stale):
+                with self.subTest(code=code, before=before.get("error")):
+                    entry = self.poll_accounts({"alt": poll.KeychainError(code)},
+                                               make_cache({"alt": before}))["alt"]
+
+                    self.assertEqual(entry, {**self.PREVIOUS, "stale": True, "error": code})
+
+    def test_without_previous_data_reports_the_failure(self):
+        for code in self.CODES:
+            for previous in (None, make_cache({"other": self.PREVIOUS})):
+                with self.subTest(code=code, previous=previous):
+                    entry = self.poll_accounts({"alt": poll.KeychainError(code)}, previous)["alt"]
+
+                    self.assertEqual((entry["ok"], entry["error"], entry["loginExpiresAt"]), (False, code, None))
+
+    def test_failure_of_one_account_leaves_the_others_fresh(self):
+        healthy = {"claudeAiOauth": {"accessToken": "synthetic-token",
+                                     "expiresAt": int((time.time() + 3600) * 1000),
+                                     "refreshTokenExpiresAt": 4102444800000}}
+        accounts = self.poll_accounts(
+            {"first": healthy, "broken": poll.KeychainError("keychain_timeout"), "last": healthy},
+            make_cache({label: self.PREVIOUS for label in ("first", "broken", "last")}))
+
+        self.assertEqual(accounts["broken"]["error"], "keychain_timeout")
+        for label in ("first", "last"):
+            with self.subTest(label=label):
+                entry = accounts[label]
+                self.assertTrue(entry["ok"])
+                self.assertFalse(entry.get("stale"))
+                self.assertEqual(entry["windows"], {"five_hour": {"utilization": 7.0}})
+                self.assertEqual(entry["loginExpiresAt"], "2100-01-01T00:00:00Z")
+
+    def test_missing_credentials_drop_the_previous_login_expiry(self):
+        entry = self.poll_accounts({"alt": None}, make_cache({"alt": self.PREVIOUS}))["alt"]
+
+        self.assertEqual((entry["error"], entry["loginExpiresAt"]), ("no_credentials", None))
+
+
+class KeychainFailureReportTests(unittest.TestCase):
+    def test_shows_human_text_instead_of_the_raw_code(self):
+        windows = {"five_hour": window(41.0)}
+        for make in (failed_account, lambda error: stale_account(windows, error)):
+            signed_out = plain(cc_usage_render.render_report(
+                make_cache({"alt": make("no_credentials")}), now=NOW))
+            for code in ("keychain_timeout", "keychain_unreadable"):
+                with self.subTest(code=code, stale=make is not failed_account):
+                    text = plain(cc_usage_render.render_report(make_cache({"alt": make(code)}), now=NOW))
+
+                    self.assertNotIn(code, text)
+                    self.assertNotEqual(text, signed_out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

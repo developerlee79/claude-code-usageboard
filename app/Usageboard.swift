@@ -9,6 +9,7 @@ let python = UserDefaults.standard.string(forKey: pythonPathKey)
     ?? pythonCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     ?? pythonCandidates[pythonCandidates.count - 1]
 let dataScript = "\(home)/.claude/scripts/cc_dashboard_data.py"
+let pollScript = "\(home)/.claude/scripts/cc-usage-poll.py"
 let refreshInterval: TimeInterval = 15
 let dashboardWidth: CGFloat = 340
 let cardGaugeSpacing: CGFloat = 12

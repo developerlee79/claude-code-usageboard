@@ -36,12 +36,17 @@ BETA_HEADER = "oauth-2025-04-20"
 USER_AGENT = "claude-cli/2.1.223 (external, cli)"
 TIMEOUT_SEC = 15
 FILE_MODE = 0o600
+KEYCHAIN_ITEM_NOT_FOUND = 44
 WINDOW_KEYS = (
     "five_hour",
     "seven_day",
     "seven_day_opus",
     "seven_day_sonnet",
 )
+
+
+class KeychainError(Exception):
+    pass
 
 
 def now_iso() -> str:
@@ -56,10 +61,12 @@ def keychain_credentials(service: str = KEYCHAIN_SERVICE) -> dict | None:
             text=True,
             timeout=TIMEOUT_SEC,
         )
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired as exc:
+        raise KeychainError("keychain_timeout") from exc
+    if result.returncode == KEYCHAIN_ITEM_NOT_FOUND:
         return None
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
+    if result.returncode != 0:
+        raise KeychainError("keychain_unreadable")
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -206,11 +213,18 @@ def poll(previous: dict | None = None) -> dict:
     accounts = {}
     for account in load_accounts():
         label = account["label"]
-        credentials = keychain_credentials(keychain_service(keychain_config_dir(account)))
-        state = account_state(credentials)
-        entry = state if state["ok"] else carry_forward(previous_accounts.get(label), state)
+        previous_account = previous_accounts.get(label)
+        try:
+            credentials = keychain_credentials(keychain_service(keychain_config_dir(account)))
+        except KeychainError as error:
+            state = {"ok": False, "error": str(error)}
+            expires_at = previous_account.get("loginExpiresAt") if isinstance(previous_account, dict) else None
+        else:
+            state = account_state(credentials)
+            expires_at = login_expires_at(credentials)
+        entry = state if state["ok"] else carry_forward(previous_account, state)
         short = {"short": account["short"]} if account.get("short") else {}
-        accounts[label] = {**entry, "loginExpiresAt": login_expires_at(credentials), **short}
+        accounts[label] = {**entry, "loginExpiresAt": expires_at, **short}
     return {"updatedAt": now_iso(), "accounts": accounts}
 
 

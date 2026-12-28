@@ -14,6 +14,7 @@ This is an unofficial tool. It is not affiliated with or endorsed by Anthropic.
 - **Account cards** — 5-hour and weekly usage with time to reset (click to switch to the reset clock time), plus model-specific weekly caps such as Fable when your plan has them.
 - **Several accounts** — each extra account gets its own config folder (`~/.claude-<name>`) and launcher command (`~/.local/bin/<command>`), sharing your settings, agents, skills and hooks through symlinks. Add, rename or remove accounts from the app.
 - **Sign-in status** — accounts that are signed out, whose login expired, or whose token is rejected are marked, with a Sign In button that opens Terminal on `claude auth login` for that account.
+- **Recovery hints** — when usage can't be fetched, the card keeps the last known values, says what to do and offers **Retry Now**. After signing in, **Check Again** updates the card right away. Right-click an account to sign in again at any time.
 - **Alerts** — macOS notifications when a limit runs low (30/20/10% left), hits 100%, becomes available again, or an account signs out.
 - **Start the 5-hour window early** — at a time you choose (weekdays or every day), selected accounts with no window running get one short Haiku message, so the window resets five hours later. Uses a little usage; runs only if the Mac is awake then.
 - **Statusline and CLI** — `cclimits` prints a usage report in the terminal, and `cc_statusline.py` can be used as a Claude Code statusline (`L 41%·74% A 20%·50%`).

@@ -45,6 +45,7 @@ enum Loader {
 final class Model: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var error: String?
+    @Published private(set) var isPolling = false
     private var timer: Timer?
 
     init(autoRefresh: Bool = true) {
@@ -72,6 +73,20 @@ final class Model: ObservableObject {
                 }
             }
             await Notifier.shared.refreshPermission()
+        }
+    }
+
+    func pollNow() {
+        guard !isPolling else { return }
+        isPolling = true
+        Task {
+            do {
+                _ = try await Task.detached { try Loader.run([pollScript]) }.value
+            } catch {
+                showAlert("Couldn't refresh usage", errorMessage(error))
+            }
+            isPolling = false
+            reload()
         }
     }
 

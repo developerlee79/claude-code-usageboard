@@ -50,6 +50,33 @@ struct UsageLine: View {
     }
 }
 
+struct PollButton: View {
+    let title: String
+    @ObservedObject var model: Model
+
+    var body: some View {
+        Button(model.isPolling ? "Checking\u{2026}" : title) { model.pollNow() }
+            .controlSize(.small)
+            .disabled(model.isPolling)
+    }
+}
+
+struct UsageProblem: View {
+    let title: String
+    let hint: String
+    let model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            Text(hint).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            PollButton(title: "Retry Now", model: model)
+        }
+        .font(.system(size: 11))
+    }
+}
+
 struct AccountCard: View {
     let account: Account
     let model: Model
@@ -132,12 +159,6 @@ struct AccountCard: View {
                     ForEach(account.usage.scoped) { ScopedLine(limit: $0) }
                 }
             }
-            if account.usage.stale || !account.usage.ok {
-                Label(account.usage.stale ? "Showing last known value (\(account.usage.error ?? "fetch failed"))"
-                                          : "Usage fetch failed (\(account.usage.error ?? "unknown error"))",
-                      systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11)).foregroundStyle(.orange)
-            }
         }
     }
 
@@ -150,8 +171,11 @@ struct AccountCard: View {
             Text("Usage and alerts are paused for this account.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Sign In\u{2026}") { model.signIn(account) }
-                .controlSize(.small)
+            HStack(spacing: 6) {
+                Button("Sign In\u{2026}") { model.signIn(account) }
+                    .controlSize(.small)
+                PollButton(title: "Check Again", model: model)
+            }
         }
     }
 
@@ -169,6 +193,9 @@ struct AccountCard: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsHeight = max($0, cardGaugeMinSize) }
                 Spacer(minLength: 0)
             }
+            if !account.signInNeeded, let title = account.usage.problemTitle {
+                UsageProblem(title: title, hint: account.usage.recoveryHint(command: account.command), model: model)
+            }
         }
         .contentShape(Rectangle())
         .contextMenu {
@@ -176,9 +203,7 @@ struct AccountCard: View {
             if let alias = account.aliasCommand {
                 Text("Alias: \(alias)")
             }
-            if account.signInNeeded {
-                Button("Sign in\u{2026}") { model.signIn(account) }
-            }
+            Button(account.signInNeeded ? "Sign in\u{2026}" : "Sign in again\u{2026}") { model.signIn(account) }
             if account.configDir == defaultConfigDir {
                 Button(account.aliasCommand.map { "Change command alias (\($0))\u{2026}" } ?? "Add command alias\u{2026}") {
                     model.changeAlias(account)

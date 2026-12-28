@@ -5,8 +5,8 @@ func statusTooltip(_ accounts: [Account]) -> String {
     let percent: (Double?) -> String = { $0.map { "\(Int($0.rounded()))%" } ?? "–" }
     let condition: (Account) -> String = { account in
         if account.signInNeeded { return " · \(account.signInTitle.lowercased())" }
-        if account.usage.stale { return " · stale (\(account.usage.error ?? "fetch failed"))" }
-        if !account.usage.ok { return " · unavailable (\(account.usage.error ?? "unknown error"))" }
+        if account.usage.stale { return " · last known value" }
+        if !account.usage.ok { return " · unavailable" }
         return ""
     }
     return accounts

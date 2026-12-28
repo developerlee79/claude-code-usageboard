@@ -72,6 +72,30 @@ struct Usage: Decodable {
     let error: String?
     let windows: [String: Window]
     let scoped: [ScopedLimit]
+
+    var problemTitle: String? {
+        if stale { return "Showing last known value" }
+        return ok ? nil : "Usage unavailable"
+    }
+
+    func recoveryHint(command: String) -> String {
+        switch error {
+        case "token_expired":
+            "Run \u{201C}\(command)\u{201D} in Terminal to refresh this account's token."
+        case "keychain_timeout":
+            "The keychain didn't respond in time. If macOS asks for access, allow it. Retrying automatically."
+        case "keychain_unreadable":
+            "Couldn't read the keychain. Unlock it or allow access, then retry."
+        case "no_data":
+            "Waiting for the first usage check."
+        case "no_window_data":
+            "Anthropic returned no usage limits for this account."
+        case let code? where code.hasPrefix("http_"):
+            "Anthropic returned HTTP \(code.dropFirst("http_".count)). Retrying automatically."
+        default:
+            "Couldn't get usage from Anthropic. Check your connection. Retrying automatically."
+        }
+    }
 }
 
 struct Window: Decodable {

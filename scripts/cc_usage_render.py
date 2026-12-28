@@ -17,6 +17,8 @@ ERROR_TEXT = {
     "not_logged_in": "not signed in",
     "no_credentials": "no credentials",
     "token_expired": "token expired (opening a session refreshes it)",
+    "keychain_timeout": "keychain did not respond in time",
+    "keychain_unreadable": "keychain could not be read",
     "no_window_data": "no window data",
 }
 GREEN = "\033[38;5;71m"

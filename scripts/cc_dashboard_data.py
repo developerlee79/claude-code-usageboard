@@ -12,6 +12,7 @@ from cc_window_start import STATE_FILE, failures_on, load_sent
 
 USAGE_PATH = os.path.join(DEFAULT_PATHS.base, "usage-windows.json")
 REJECTED_ERROR = "http_401"
+MISSING_LOGIN_ERRORS = ("no_credentials", "not_logged_in")
 
 
 def profile(path: str) -> dict:
@@ -52,7 +53,7 @@ def usage(account_state: object) -> dict:
 
 
 def sign_in_state(logged_in: bool, raw_usage: dict, now: datetime | None = None) -> dict:
-    if not logged_in:
+    if not logged_in or raw_usage.get("error") in MISSING_LOGIN_ERRORS:
         return {"signInNeeded": True, "signInReason": "signed_out"}
     expires = parse_iso(raw_usage.get("loginExpiresAt"))
     if expires is not None and expires <= (now or datetime.now(timezone.utc)):
