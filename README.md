@@ -14,7 +14,7 @@ This is an unofficial tool. It is not affiliated with or endorsed by Anthropic.
 - **Account cards** — 5-hour and weekly usage with time to reset (click to switch to the reset clock time), plus model-specific weekly caps such as Fable when your plan has them.
 - **Several accounts** — each extra account gets its own config folder (`~/.claude-<name>`) and launcher command (`~/.local/bin/<command>`), sharing your settings, agents, skills and hooks through symlinks. Add, rename or remove accounts from the app.
 - **Sign-in status** — accounts that are signed out, whose login expired, or whose token is rejected are marked, with a Sign In button that opens Terminal on `claude auth login` for that account.
-- **Recovery hints** — when usage can't be fetched, the card keeps the last known values, says what to do and offers **Retry Now**. After signing in, **Check Again** updates the card right away. Right-click an account to sign in again at any time.
+- **Recovery hints** — when usage can't be fetched, the card keeps the last known values, says what to do and offers **Retry Now**, or **Refresh** when the access token couldn't be renewed. Signing in from the app updates the card as soon as the login finishes. Right-click an account to sign in again at any time.
 - **Alerts** — macOS notifications when a limit runs low (30/20/10% left), hits 100%, becomes available again, or an account signs out.
 - **Start the 5-hour window early** — at a time you choose (weekdays or every day), selected accounts with no window running get one short Haiku message, so the window resets five hours later. Uses a little usage; runs only if the Mac is awake then.
 - **Statusline and CLI** — `cclimits` prints a usage report in the terminal, and `cc_statusline.py` can be used as a Claude Code statusline (`L 41%·74% A 20%·50%`).
@@ -80,6 +80,7 @@ The usage part hides itself when the session has been idle for 30 minutes.
 LaunchAgent (every 3 min)
   cc-usage-poll.py --start-windows
     reads each account's OAuth token from the keychain
+    renews an expired token by running claude -p "/usage"
     GET https://api.anthropic.com/api/oauth/usage
     writes ~/.claude/usage-windows.json and usage-statusline.txt
     opens scheduled 5-hour windows (cc_window_start.py)
@@ -91,7 +92,9 @@ Usageboard.app (every 15 s)
   renders the menu-bar rings, cards and notifications
 ```
 
-The usage endpoint is the one behind Claude Code's `/usage` command. It is not a documented public API and may change. Tokens are read from the keychain and sent only to `api.anthropic.com`; they are never printed or written to disk. Expired tokens are not refreshed by the poller (Claude Code refreshes them during a session), so an idle account shows its last known values until you use it again.
+The usage endpoint is the one behind Claude Code's `/usage` command. It is not a documented public API and may change. The poller reads access tokens from the keychain and sends them only to `api.anthropic.com`; it never prints them or writes them to disk.
+
+Access tokens expire after about eight hours. When the poller finds an expired one, it runs `claude -p "/usage"` for that account so Claude Code renews its own keychain item; this makes no model call. The poller never uses the refresh token itself. Signed-out accounts and logins that have ended are skipped and need a new sign-in. Each attempt by the background poller leaves one `token renewal` line in the poller log.
 
 ### Files
 
@@ -104,6 +107,7 @@ The usage endpoint is the one behind Claude Code's `/usage` command. It is not a
 | `~/.claude/usageboard-window.json` | early-start schedule |
 | `~/.claude/usageboard-window-state.json` | early-start results per day |
 | `~/.claude/usage-poll.log` | poller log |
+| `~/.claude/usage-poll.lock` | empty lock file, so polls run one at a time |
 
 ## Uninstall
 

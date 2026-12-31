@@ -35,6 +35,8 @@ enum AccountActions {
         }
         lines.append(#"claude="$(command -v claude || echo "$HOME/.local/bin/claude")""#)
         lines.append(#""$claude" auth login"#)
+        lines.append(#"echo "Updating usage...""#)
+        lines.append("\(shellQuote(python)) \(shellQuote(pollScript)) >/dev/null")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("usageboard-login-\(command).command")
         try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)

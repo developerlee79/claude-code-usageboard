@@ -46,6 +46,8 @@ final class Model: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var error: String?
     @Published private(set) var isPolling = false
+    @Published private(set) var refreshingTokens: Set<String> = []
+    @Published private(set) var refreshFailures: [String: String] = [:]
     private var timer: Timer?
 
     init(autoRefresh: Bool = true) {
@@ -56,15 +58,16 @@ final class Model: ObservableObject {
         }
     }
 
-    func reload() {
+    @discardableResult
+    func reload() -> Task<Void, Never>? {
         let alertSettings: String
         do {
             alertSettings = try AlertPreferences.json()
         } catch {
             self.error = "Couldn't read alert settings: \(error.localizedDescription)"
-            return
+            return nil
         }
-        Task.detached {
+        return Task.detached {
             let result = Result { try Loader.snapshot(alertSettings: alertSettings) }
             await MainActor.run {
                 self.apply(result)
@@ -90,6 +93,26 @@ final class Model: ObservableObject {
         }
     }
 
+    func refreshToken(_ account: Account) {
+        guard refreshingTokens.insert(account.label).inserted else { return }
+        refreshFailures[account.label] = nil
+        Task {
+            do {
+                _ = try await Task.detached { try Loader.run([pollScript, "--refresh", account.label]) }.value
+            } catch {
+                refreshFailures[account.label] = Self.renewalFailure(error, label: account.label)
+            }
+            await reload()?.value
+            refreshingTokens.remove(account.label)
+        }
+    }
+
+    static func renewalFailure(_ error: Error, label: String) -> String {
+        let lines = (error as? ScriptError)?.stderr.components(separatedBy: "\n") ?? []
+        let reasons = lines.map { $0.components(separatedBy: "token renewal for \(label): ") }.filter { $0.count > 1 }
+        return reasons.first?.last ?? errorMessage(error)
+    }
+
     static func staleUsageMessage(_ snapshot: Snapshot?) -> String? {
         guard let snapshot, snapshot.usageStale else { return nil }
         guard let age = Format.ago(snapshot.usageUpdatedAt) else {
@@ -103,6 +126,8 @@ final class Model: ObservableObject {
         case .success(let snapshot):
             self.snapshot = snapshot
             self.error = nil
+            let expired = Set(snapshot.accounts.filter(\.usage.isTokenExpired).map(\.label))
+            refreshFailures = refreshFailures.filter { expired.contains($0.key) }
         case .failure(let failure):
             self.error = failure.localizedDescription
         }

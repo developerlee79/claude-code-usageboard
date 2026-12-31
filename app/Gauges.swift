@@ -19,10 +19,12 @@ struct GaugeStyle {
     let ringWidth: CGFloat
     let ringGap: CGFloat
     let badgeSize: CGFloat
+    var badgeAlignment = Alignment.topTrailing
 
     static let menu = GaugeStyle(size: 22, ringWidth: 3, ringGap: 1, badgeSize: 9)
     static func card(size: CGFloat) -> GaugeStyle {
-        GaugeStyle(size: size, ringWidth: size * cardRingRatio, ringGap: size * cardGapRatio, badgeSize: size * cardBadgeRatio)
+        GaugeStyle(size: size, ringWidth: size * cardRingRatio, ringGap: size * cardGapRatio,
+                   badgeSize: size * (1 - 4 * (cardRingRatio + cardGapRatio)), badgeAlignment: .center)
     }
 }
 
@@ -70,7 +72,7 @@ struct Gauge: View {
             Circle().fill(accent).padding(2 * step)
         }
         .frame(width: style.size, height: style.size)
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: style.badgeAlignment) {
             if signedOut {
                 SignedOutBadge(size: style.badgeSize)
             }

@@ -1,12 +1,11 @@
 import os
 import re
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Callable
 
-from cc_accounts import DEFAULT_PATHS, Paths, find_claude, keychain_config_dir, read_json, write_json
+from cc_accounts import DEFAULT_PATHS, Paths, read_json, run_claude, write_json
 from cc_usage_render import parse_iso
 
 SETTINGS_FILE = "usageboard-window.json"
@@ -84,13 +83,8 @@ def failures_on(day: date, sent: dict) -> dict[str, str]:
 
 def start_window(account: dict, paths: Paths = DEFAULT_PATHS,
                  runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
-    env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
-    config_dir = keychain_config_dir(account, paths)
-    if config_dir:
-        env["CLAUDE_CONFIG_DIR"] = config_dir
     try:
-        result = runner([find_claude(paths), "-p", PROMPT, *COMMAND], env=env, cwd=tempfile.gettempdir(),
-                        capture_output=True, text=True, timeout=SEND_TIMEOUT_SEC)
+        result = run_claude(account, ["-p", PROMPT, *COMMAND], SEND_TIMEOUT_SEC, paths, runner)
     except subprocess.TimeoutExpired:
         return "timed out"
     if result.returncode == 0:

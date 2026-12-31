@@ -77,6 +77,30 @@ struct UsageProblem: View {
     }
 }
 
+struct TokenProblem: View {
+    let account: Account
+    @ObservedObject var model: Model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if model.refreshingTokens.contains(account.label) {
+                ProgressView().controlSize(.small)
+                Text("Refreshing token\u{2026}").foregroundStyle(.secondary)
+            } else if let reason = model.refreshFailures[account.label] {
+                Label("Couldn't refresh", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    .help(reason)
+                Button("Retry") { model.refreshToken(account) }
+                Button("Sign In\u{2026}") { model.signIn(account) }
+            } else {
+                Label("Token expired", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Button("Refresh") { model.refreshToken(account) }
+            }
+        }
+        .controlSize(.small)
+        .font(.system(size: 11))
+    }
+}
+
 struct AccountCard: View {
     let account: Account
     let model: Model
@@ -102,7 +126,8 @@ struct AccountCard: View {
     }
 
     private var gauge: some View {
-        Gauge(fiveHour: account.fiveHour, weekly: account.weekly, accent: Color(nsColor: accent), style: .card(size: detailsHeight),
+        Gauge(fiveHour: account.usage.windows["five_hour"]?.utilization,
+              weekly: account.usage.windows["seven_day"]?.utilization, accent: Color(nsColor: accent), style: .card(size: detailsHeight),
               signedOut: account.signInNeeded)
             .contentShape(Circle())
             .onTapGesture {
@@ -143,13 +168,17 @@ struct AccountCard: View {
         isEditingAlias = false
     }
 
-    private var signedInDetails: some View {
+    private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 aliasLabel
-                Text(account.email ?? "No email")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    .help(account.organization ?? "")
+                if account.signInNeeded {
+                    Text(account.signInTitle).font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+                } else {
+                    Text(account.email ?? "No email")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        .help(account.organization ?? "")
+                }
             }
             Grid(alignment: .leading, horizontalSpacing: usageColumnSpacing, verticalSpacing: usageRowSpacing) {
                 UsageLine(title: "5-hour", window: account.usage.windows["five_hour"],
@@ -162,20 +191,24 @@ struct AccountCard: View {
         }
     }
 
-    private var signedOutDetails: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                aliasLabel
-                Text(account.signInTitle).font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+    private var signInPrompt: some View {
+        HStack(spacing: 8) {
+            Button("Sign In\u{2026}") { model.signIn(account) }
+                .controlSize(.small)
+            if !account.usage.windows.isEmpty {
+                Text("Last known usage").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
             }
-            Text("Usage and alerts are paused for this account.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                Button("Sign In\u{2026}") { model.signIn(account) }
-                    .controlSize(.small)
-                PollButton(title: "Check Again", model: model)
-            }
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if account.signInNeeded {
+            signInPrompt
+        } else if account.usage.isTokenExpired {
+            TokenProblem(account: account, model: model)
+        } else if let title = account.usage.problemTitle {
+            UsageProblem(title: title, hint: account.usage.recoveryHint, model: model)
         }
     }
 
@@ -183,19 +216,11 @@ struct AccountCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: cardGaugeSpacing) {
                 gauge
-                Group {
-                    if !account.signInNeeded {
-                        signedInDetails
-                    } else {
-                        signedOutDetails
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsHeight = max($0, cardGaugeMinSize) }
+                details
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsHeight = max($0, cardGaugeMinSize) }
                 Spacer(minLength: 0)
             }
-            if !account.signInNeeded, let title = account.usage.problemTitle {
-                UsageProblem(title: title, hint: account.usage.recoveryHint(command: account.command), model: model)
-            }
+            footer
         }
         .contentShape(Rectangle())
         .contextMenu {

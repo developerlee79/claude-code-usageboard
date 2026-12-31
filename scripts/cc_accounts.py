@@ -173,6 +173,16 @@ def find_claude(paths: Paths) -> str:
     return found
 
 
+def run_claude(account: dict, arguments: list[str], timeout: float, paths: Paths = DEFAULT_PATHS,
+               run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> subprocess.CompletedProcess:
+    env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+    config_dir = keychain_config_dir(account, paths)
+    if config_dir:
+        env["CLAUDE_CONFIG_DIR"] = config_dir
+    return run([find_claude(paths), *arguments], env=env, cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL,
+               capture_output=True, text=True, timeout=timeout)
+
+
 def config_line(config_dir: str) -> str:
     return f"export CLAUDE_CONFIG_DIR={shlex.quote(config_dir)}\n"
 

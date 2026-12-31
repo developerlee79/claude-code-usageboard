@@ -78,10 +78,10 @@ struct Usage: Decodable {
         return ok ? nil : "Usage unavailable"
     }
 
-    func recoveryHint(command: String) -> String {
+    var isTokenExpired: Bool { error == "token_expired" }
+
+    var recoveryHint: String {
         switch error {
-        case "token_expired":
-            "Run \u{201C}\(command)\u{201D} in Terminal to refresh this account's token."
         case "keychain_timeout":
             "The keychain didn't respond in time. If macOS asks for access, allow it. Retrying automatically."
         case "keychain_unreadable":

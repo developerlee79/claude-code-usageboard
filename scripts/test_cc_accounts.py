@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -448,6 +449,31 @@ class IsAliveTests(unittest.TestCase):
 class MainTests(AccountsTestCase):
     def test_bad_usage_returns_64(self) -> None:
         self.assertEqual(acc.main(["frobnicate"]), 64)
+
+
+class RunClaudeTests(AccountsTestCase):
+    def test_runs_the_cli_without_stdin_in_the_accounts_own_config(self) -> None:
+        cli = self.paths.launcher("claude")
+        os.makedirs(self.paths.bin_dir)
+        with open(cli, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(cli, 0o755)
+        (local,) = acc.default_accounts(self.paths)
+        extra = {"label": "alt", "configDir": os.path.join(self.tmp.name, ".claude-alt"), "command": "alt"}
+        environment = {"PATH": self.paths.bin_dir, "CLAUDE_CONFIG_DIR": "/elsewhere"}
+
+        for account, config_dir in [(local, None), (extra, extra["configDir"])]:
+            with self.subTest(label=account["label"]), unittest.mock.patch.dict(os.environ, environment):
+                run = unittest.mock.Mock(return_value=completed())
+
+                result = acc.run_claude(account, ["-p", "/usage"], 60, self.paths, run)
+
+                run.assert_called_once()
+                (command,), options = run.call_args
+                self.assertIs(result, run.return_value)
+                self.assertEqual(list(command), [cli, "-p", "/usage"])
+                self.assertEqual((options["stdin"], options["timeout"]), (subprocess.DEVNULL, 60))
+                self.assertEqual(options["env"].get("CLAUDE_CONFIG_DIR"), config_dir)
 
 
 if __name__ == "__main__":

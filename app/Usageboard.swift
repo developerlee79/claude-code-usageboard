@@ -23,7 +23,6 @@ let usageLabelOpacity = 0.8
 
 let cardRingRatio: CGFloat = 0.1375
 let cardGapRatio: CGFloat = 0.05
-let cardBadgeRatio: CGFloat = 0.35
 let snapshotSettleSeconds = 0.2
 let iconThrottleMilliseconds = 50
 let showResetTimeKey = "showResetTime"

@@ -46,7 +46,6 @@ final class StatusController: NSObject, NSApplicationDelegate, NSPopoverDelegate
         let accounts = snapshot?.accounts ?? []
         let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
         let isDegraded = error != nil || snapshot?.usageStale == true
-            || accounts.contains { !$0.signInNeeded && ($0.usage.stale || !$0.usage.ok) }
         statusItem?.button?.image = Model.menuImage(accounts: accounts, scale: scale)
         statusItem?.button?.appearsDisabled = isDegraded
         statusItem?.button?.toolTip = [

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Spec tests for the usage poller, renderer and statusline."""
+import contextlib
+import fcntl
 import importlib.util
+import io
 import json
 import os
 import re
@@ -10,17 +13,21 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+import urllib.error
 from datetime import datetime, timedelta, timezone
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 
+import cc_accounts  # noqa: E402
 import cc_usage_render  # noqa: E402
 
 _poll_spec = importlib.util.spec_from_file_location(
     "cc_usage_poll", os.path.join(SCRIPT_DIR, "cc-usage-poll.py"))
 poll = importlib.util.module_from_spec(_poll_spec)
 _poll_spec.loader.exec_module(poll)
+
+fcntl_flock = fcntl.flock
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -777,6 +784,7 @@ class MainWindowStartTests(unittest.TestCase):
         state = {"updatedAt": "2026-12-17T00:00:00Z", "accounts": {}}
         with unittest.mock.patch.object(poll, "poll", return_value=state), \
                 unittest.mock.patch.object(poll, "write_cache"), \
+                unittest.mock.patch.object(poll, "LOCK_PATH", os.devnull), \
                 unittest.mock.patch.object(poll, "load_accounts", return_value=[]), \
                 unittest.mock.patch.object(poll, "start_windows",
                                            side_effect=lambda *args: calls.append(args) or {}), \
@@ -901,6 +909,328 @@ class KeychainFailureReportTests(unittest.TestCase):
 
                     self.assertNotIn(code, text)
                     self.assertNotEqual(text, signed_out)
+
+
+FAR_LOGIN_EXPIRY_MS = 4102444800000
+FAR_LOGIN_EXPIRY = "2100-01-01T00:00:00Z"
+RENEWED_LOGIN_EXPIRY_MS = 4133980800000
+RENEWED_LOGIN_EXPIRY = "2101-01-01T00:00:00Z"
+
+
+def oauth(access, refresh, expires_in, **extra):
+    return {"claudeAiOauth": {"accessToken": access, "refreshToken": refresh,
+                              "expiresAt": int((time.time() + expires_in) * 1000),
+                              "refreshTokenExpiresAt": FAR_LOGIN_EXPIRY_MS, **extra}}
+
+
+def without_login_expiry(credentials):
+    block = {k: v for k, v in credentials["claudeAiOauth"].items() if k != "refreshTokenExpiresAt"}
+    return {"claudeAiOauth": block}
+
+
+class TokenRenewalTestCase(unittest.TestCase):
+    PREVIOUS = {"ok": True, "windows": {"five_hour": {"utilization": 41.0}},
+                "loginExpiresAt": "2099-02-01T00:00:00Z"}
+    FRESH_WINDOWS = {"five_hour": {"utilization": 7.0}}
+
+    def setUp(self):
+        self.expired = oauth("old-access", "old-refresh", -60)
+        self.renewed = oauth("new-access", "new-refresh", 3600,
+                             refreshTokenExpiresAt=RENEWED_LOGIN_EXPIRY_MS)
+        self.valid = oauth("valid-access", "valid-refresh", 3600)
+        self.keychain = {}
+        self.after_cli = {}
+        self.cli_outcome = poll.subprocess.CompletedProcess(["claude"], 0, stdout="", stderr="")
+        self.cli_calls = []
+        self.keychain_reads = 0
+        self.fetched_tokens = []
+        self.fetch_error = None
+        self.written = []
+        self.stdout = io.StringIO()
+        self.stderr = io.StringIO()
+        fakes = {
+            "load_accounts": self.load_accounts,
+            "keychain_credentials": self.read_keychain,
+            "fetch_usage": self.fetch_usage,
+            "run_claude": self.run_claude,
+            "write_cache": self.written.append,
+            "load_previous": lambda: None,
+            "start_windows": lambda *args, **kwargs: {},
+        }
+        patches = [unittest.mock.patch.object(poll, name, side_effect=fake) for name, fake in fakes.items()]
+        self.lock_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.lock_dir.cleanup)
+        self.lock_path = os.path.join(self.lock_dir.name, "poll.lock")
+        patches += [
+            unittest.mock.patch.object(poll, "LOCK_PATH", self.lock_path),
+            unittest.mock.patch.object(poll.subprocess, "run", side_effect=AssertionError("real process started")),
+            contextlib.redirect_stdout(self.stdout),
+            contextlib.redirect_stderr(self.stderr),
+        ]
+        for patch in patches:
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def load_accounts(self):
+        return [{"label": label, "configDir": "/synthetic/" + label, "command": label, "managed": True}
+                for label in self.keychain]
+
+    def read_keychain(self, service):
+        self.keychain_reads += 1
+        label = next(l for l in self.keychain if poll.keychain_service("/synthetic/" + l) == service)
+        outcome = self.keychain[label]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def fetch_usage(self, access_token):
+        self.fetched_tokens.append(access_token)
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        return self.FRESH_WINDOWS
+
+    def run_claude(self, account, arguments, timeout):
+        label = account["label"]
+        self.cli_calls.append((label, list(arguments), timeout))
+        self.keychain[label] = self.after_cli.get(label, self.keychain[label])
+        if isinstance(self.cli_outcome, Exception):
+            raise self.cli_outcome
+        return self.cli_outcome
+
+    def reset(self, **keychain):
+        self.keychain = keychain
+        self.after_cli = {}
+        self.cli_calls.clear()
+        self.written.clear()
+        self.fetched_tokens.clear()
+        self.keychain_reads = 0
+        for stream in (self.stdout, self.stderr):
+            stream.seek(0)
+            stream.truncate()
+
+    def poll_entries(self, previous=None):
+        return poll.poll(previous)["accounts"]
+
+    def log_lines(self):
+        return self.stderr.getvalue().splitlines()
+
+    def failed_cli(self, stdout="", stderr=""):
+        return poll.subprocess.CompletedProcess(["claude"], 1, stdout=stdout, stderr=stderr)
+
+
+class PollTokenRenewalTests(TokenRenewalTestCase):
+    def test_expired_token_is_renewed_and_usage_fetched_with_the_new_one(self):
+        self.reset(alt=self.expired)
+        self.after_cli = {"alt": self.renewed}
+
+        entry = self.poll_entries(make_cache({"alt": self.PREVIOUS}))["alt"]
+
+        self.assertEqual(self.cli_calls, [
+            ("alt", ["-p", "/usage", "--no-session-persistence", "--setting-sources", "",
+                     "--tools", "", "--strict-mcp-config"], 60)])
+        self.assertEqual(self.fetched_tokens, ["new-access"])
+        self.assertTrue(entry["ok"])
+        self.assertFalse(entry.get("stale"))
+        self.assertEqual(entry["windows"], self.FRESH_WINDOWS)
+        self.assertEqual(entry["loginExpiresAt"], RENEWED_LOGIN_EXPIRY)
+
+    def test_each_expired_account_gets_its_own_attempt_and_log_line(self):
+        self.reset(first=self.expired, second=self.expired)
+        self.after_cli = {"first": self.renewed, "second": self.renewed}
+
+        self.poll_entries()
+
+        self.assertEqual(sorted(call[0] for call in self.cli_calls), ["first", "second"])
+        self.assertEqual(sorted(line.split(" ", 1)[1] for line in self.log_lines()),
+                         ["token renewal for first: ok", "token renewal for second: ok"])
+
+    def test_no_attempt_and_no_log_line_when_renewal_is_not_applicable(self):
+        cases = {
+            "valid token": self.valid,
+            "no credentials": None,
+            "no oauth block": {},
+            "no access token": {"claudeAiOauth": {}},
+            "empty access token": oauth("", "old-refresh", -60),
+            "login period over": oauth("old-access", "old-refresh", -60,
+                                       refreshTokenExpiresAt=int((time.time() - 60) * 1000)),
+        }
+        for name, credentials in cases.items():
+            with self.subTest(name):
+                self.reset(alt=credentials)
+
+                self.poll_entries()
+
+                self.assertEqual(self.cli_calls, [])
+                self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_unknown_login_expiry_does_not_prevent_the_attempt(self):
+        self.reset(alt=without_login_expiry(self.expired))
+        self.after_cli = {"alt": self.renewed}
+
+        self.assertTrue(self.poll_entries()["alt"]["ok"])
+
+    def test_token_still_expired_after_one_attempt_keeps_previous_windows_as_stale(self):
+        self.reset(alt=self.expired)
+
+        entry = self.poll_entries(make_cache({"alt": self.PREVIOUS}))["alt"]
+
+        self.assertEqual(len(self.cli_calls), 1)
+        self.assertEqual((entry["error"], entry["stale"], entry["windows"]),
+                         ("token_expired", True, self.PREVIOUS["windows"]))
+
+    def test_failed_attempt_leaves_the_other_accounts_fresh(self):
+        outcomes = {
+            "cli missing": cc_accounts.AccountError("claude not found"),
+            "os error": OSError("exec failed"),
+            "timeout": poll.subprocess.TimeoutExpired(["claude"], 60),
+            "non-zero exit": self.failed_cli(stderr="boom"),
+        }
+        for name, outcome in outcomes.items():
+            with self.subTest(name):
+                self.reset(first=self.valid, broken=self.expired, last=self.valid)
+                self.cli_outcome = outcome
+
+                entries = self.poll_entries(make_cache(
+                    {label: self.PREVIOUS for label in ("first", "broken", "last")}))
+
+                self.assertEqual(entries["broken"]["error"], "token_expired")
+                for label in ("first", "last"):
+                    self.assertEqual((entries[label]["windows"], bool(entries[label].get("stale"))),
+                                     (self.FRESH_WINDOWS, False))
+
+    def test_keychain_failure_after_renewal_becomes_the_error_and_keeps_known_login_expiry(self):
+        for code in ("keychain_timeout", "keychain_unreadable"):
+            for previous in (None, make_cache({"alt": self.PREVIOUS})):
+                with self.subTest(code=code, previous=previous is not None):
+                    self.reset(alt=self.expired)
+                    self.after_cli = {"alt": poll.KeychainError(code)}
+
+                    entry = self.poll_entries(previous)["alt"]
+
+                    self.assertEqual((entry["error"], entry["loginExpiresAt"]), (code, FAR_LOGIN_EXPIRY))
+                    self.assertEqual(len(self.log_lines()), 1)
+                    self.assertIn("token renewal for alt: " + code, self.log_lines()[0])
+
+    def test_log_line_starts_with_an_iso_time(self):
+        self.reset(alt=self.expired)
+        self.after_cli = {"alt": self.renewed}
+
+        self.poll_entries()
+
+        stamp = self.log_lines()[0].split(" ", 1)[0]
+        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+    def test_failed_attempt_logs_code_and_reason_on_a_single_line(self):
+        cases = {
+            "cli missing": (cc_accounts.AccountError("claude not found"), ["claude not found"]),
+            "os error": (OSError("exec failed"), ["exec failed"]),
+            "timeout": (poll.subprocess.TimeoutExpired(["claude"], 60), []),
+            "multi-line stderr": (self.failed_cli(stderr="first problem\nsecond problem\r\n"),
+                                  ["first problem", "second problem"]),
+            "multi-line stdout": (self.failed_cli(stdout="first problem\nsecond problem\n"),
+                                  ["first problem", "second problem"]),
+        }
+        for name, (outcome, reasons) in cases.items():
+            with self.subTest(name):
+                self.reset(alt=self.expired)
+                self.cli_outcome = outcome
+
+                self.poll_entries()
+
+                self.assertEqual(len(self.log_lines()), 1)
+                self.assertRegex(self.log_lines()[0], r"^\S+ token renewal for alt: token_expired\W+\w")
+                for reason in reasons:
+                    self.assertIn(reason, self.log_lines()[0])
+
+    def test_token_values_never_reach_the_log_or_the_result(self):
+        formats = {
+            "anthropic": ["sk-ant-oat01-SYNTHETIC-old_A", "sk-ant-ort01-SYNTHETIC-old_R",
+                          "sk-ant-oat01-SYNTHETIC-new_A", "sk-ant-ort01-SYNTHETIC-new_R"],
+            "arbitrary": ["Zq7.oldaccess/81+x==", "Zq7.oldrefresh/82+x==",
+                          "Zq7.newaccess/83+x==", "Zq7.newrefresh/84+x=="],
+        }
+        for format_name, tokens in formats.items():
+            echo = "rejected " + " ".join(tokens) + "\nquoted '" + "','".join(tokens) + "'"
+            ok = poll.subprocess.CompletedProcess(["claude"], 0, stdout=echo, stderr=echo)
+            timeout = poll.subprocess.TimeoutExpired(["claude", echo], 60, output=echo, stderr=echo)
+            expired = oauth(tokens[0], tokens[1], -60)
+            renewed = oauth(tokens[2], tokens[3], 3600)
+            still_expired = oauth(tokens[2], tokens[3], -60)
+            cases = {
+                "renewed": (ok, renewed, None),
+                "exit 0 but still expired": (ok, still_expired, None),
+                "stderr": (self.failed_cli(stderr=echo), still_expired, None),
+                "stdout": (self.failed_cli(stdout=echo), still_expired, None),
+                "account error": (cc_accounts.AccountError(echo), still_expired, None),
+                "os error": (OSError(echo), still_expired, None),
+                "timeout": (timeout, still_expired, None),
+                "usage request": (ok, renewed, urllib.error.URLError(echo)),
+            }
+            if format_name == "anthropic":
+                cases["keychain unreadable afterwards"] = (
+                    self.failed_cli(stderr=echo), poll.KeychainError("keychain_timeout"), None)
+            for name, (outcome, after, fetch_error) in cases.items():
+                with self.subTest(format=format_name, case=name):
+                    self.reset(alt=expired)
+                    self.after_cli = {"alt": after}
+                    self.cli_outcome = outcome
+                    self.fetch_error = fetch_error
+
+                    state = poll.poll(None)
+
+                    self.assertEqual(len(self.cli_calls), 1)
+                    visible = self.stderr.getvalue() + self.stdout.getvalue() + json.dumps(state)
+                    self.assertEqual([t for t in tokens if t in visible], [])
+
+
+class RefreshCommandTests(TokenRenewalTestCase):
+    def test_exits_0_and_writes_the_cache_when_the_token_is_no_longer_expired(self):
+        for name, credentials in {"renewed": self.expired, "already valid": self.valid}.items():
+            with self.subTest(name):
+                self.reset(alt=credentials)
+                self.after_cli = {"alt": self.renewed}
+
+                self.assertEqual(poll.main(["--refresh", "alt"]), 0)
+                self.assertEqual([state["accounts"]["alt"]["windows"] for state in self.written],
+                                 [self.FRESH_WINDOWS])
+
+    def test_exits_1_with_the_reason_and_still_writes_the_cache_when_token_stays_expired(self):
+        self.reset(alt=self.expired)
+        self.cli_outcome = self.failed_cli(stderr="synthetic reason")
+
+        self.assertEqual(poll.main(["--refresh", "alt"]), 1)
+        self.assertIn("synthetic reason", self.stderr.getvalue())
+        self.assertEqual([state["accounts"]["alt"]["error"] for state in self.written], ["token_expired"])
+
+    def test_exit_code_ignores_other_accounts_that_stay_expired(self):
+        self.reset(alt=self.valid, other=self.expired)
+
+        self.assertEqual(poll.main(["--refresh", "alt"]), 0)
+
+    def test_waits_for_a_running_poll_before_reading_previous_results(self):
+        self.reset(alt=self.valid)
+        with open(self.lock_path, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with unittest.mock.patch.object(poll.fcntl, "flock", side_effect=lambda lock, mode: fcntl_flock(
+                    lock, mode | fcntl.LOCK_NB)):
+                with self.assertRaises(BlockingIOError):
+                    poll.main([])
+
+        self.assertEqual((self.keychain_reads, self.written), (0, []))
+
+    def test_bad_label_is_rejected_without_polling(self):
+        cases = [
+            (["--refresh", "nope"], 1),
+            (["--refresh"], 64),
+            (["--refresh", "--start-windows"], 64),
+        ]
+        for argv, code in cases:
+            with self.subTest(argv=argv):
+                self.reset(alt=self.expired)
+
+                self.assertEqual(poll.main(argv), code)
+                self.assertEqual((self.keychain_reads, self.cli_calls, self.fetched_tokens, self.written),
+                                 (0, [], [], []))
 
 
 if __name__ == "__main__":
